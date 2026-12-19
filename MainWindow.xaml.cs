@@ -89,6 +89,12 @@ public partial class MainWindow : Window
             AutoSaveLoadMagnetLinkMetadata = true,
             MaximumDownloadRate = appSettings.MaxDownKBs * 1024,
             MaximumUploadRate = appSettings.MaxUpKBs * 1024,
+            // speed tuning: more peers, more simultaneous connection attempts, bigger disk cache
+            MaximumConnections = 600,
+            MaximumHalfOpenConnections = 40,
+            MaximumOpenFiles = 100,
+            DiskCacheBytes = 64 * 1024 * 1024,
+            AllowLocalPeerDiscovery = true,
         };
         engine = new ClientEngine(settings.ToSettings());
 
@@ -97,6 +103,12 @@ public partial class MainWindow : Window
         timer.Start();
         Loaded += async (_, _) => await RestoreSession();
         Closing += MainWindow_Closing;
+    }
+
+    static TorrentSettings FastTorrentSettings()
+    {
+        var b = new TorrentSettingsBuilder { MaximumConnections = 200 };
+        return b.ToSettings();
     }
 
     void SaveSettings()
@@ -161,7 +173,7 @@ public partial class MainWindow : Window
                 var torrent = await Torrent.LoadAsync(copy);
                 if (rows.Any(r => r.Manager.InfoHashes.Equals(torrent.InfoHashes)))
                     throw new InvalidOperationException("This torrent is already in the list.");
-                var mgr = await engine.AddAsync(torrent, downloadDir);
+                var mgr = await engine.AddAsync(torrent, downloadDir, FastTorrentSettings());
                 rows.Add(new TorrentRow(mgr, copy, false, downloadDir));
                 await mgr.StartAsync();
             }
@@ -176,7 +188,7 @@ public partial class MainWindow : Window
         {
             var magnet = MagnetLink.Parse(uri.Trim());
             var dir = savePath ?? downloadDir;
-            var mgr = await engine.AddAsync(magnet, dir);
+            var mgr = await engine.AddAsync(magnet, dir, FastTorrentSettings());
             rows.Add(new TorrentRow(mgr, uri.Trim(), true, dir));
             await mgr.StartAsync();
         }
@@ -261,7 +273,7 @@ public partial class MainWindow : Window
                     else if (File.Exists(it.Source))
                     {
                         var t = await Torrent.LoadAsync(it.Source);
-                        var m = await engine.AddAsync(t, dir);
+                        var m = await engine.AddAsync(t, dir, FastTorrentSettings());
                         rows.Add(new TorrentRow(m, it.Source, false, dir));
                         await m.StartAsync();
                     }
