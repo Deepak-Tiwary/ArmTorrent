@@ -119,7 +119,7 @@ public partial class MainWindow : Window
         SaveSettings();
         try
         {
-            var b = engine.Settings.ToBuilder();
+            var b = new EngineSettingsBuilder(engine.Settings);
             b.MaximumDownloadRate = d * 1024;
             b.MaximumUploadRate = u * 1024;
             await engine.UpdateSettingsAsync(b.ToSettings());
