@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Data;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using MonoTorrent;
@@ -23,7 +24,12 @@ public class TorrentRow : INotifyPropertyChanged
     public string Size => Manager.Torrent is null ? "—" : Fmt(Manager.Torrent.Size);
     public double Progress => Manager.Progress;
     public string ProgressText => $"{Manager.Progress:0.0}%";
-    public string Status => Manager.State.ToString();
+    public string Status => Manager.State.ToString() switch
+    {
+        "Hashing" or "HashingPaused" or "FetchingHashes" => "Checking",
+        "Metadata" => "Fetching info",
+        var s => s
+    };
     public string Down => Fmt(Manager.Monitor.DownloadRate) + "/s";
     public string Up => Fmt(Manager.Monitor.UploadRate) + "/s";
     public int Peers => Manager.OpenConnections;
@@ -63,6 +69,8 @@ public partial class MainWindow : Window
     readonly string settingsFile;
     AppSettings appSettings = new();
     bool closeDone;
+    ICollectionView? view;
+    string filter = "All";
     readonly ClientEngine engine;
     readonly ObservableCollection<TorrentRow> rows = new();
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -98,10 +106,13 @@ public partial class MainWindow : Window
         };
         engine = new ClientEngine(settings.ToSettings());
 
-        Grid.ItemsSource = rows;
+        view = CollectionViewSource.GetDefaultView(rows);
+        view.Filter = FilterRow;
+        Grid.ItemsSource = view;
+        rows.CollectionChanged += (_, _) => UpdateEmptyHint();
         timer.Tick += (_, _) => Tick();
         timer.Start();
-        Loaded += async (_, _) => await RestoreSession();
+        Loaded += async (_, _) => { UpdateEmptyHint(); await RestoreSession(); UpdateEmptyHint(); };
         Closing += MainWindow_Closing;
     }
 
@@ -139,12 +150,23 @@ public partial class MainWindow : Window
         catch (Exception ex) { MessageBox.Show(ex.Message, "Could not apply limits"); }
     }
 
-    void Window_KeyDown(object s, System.Windows.Input.KeyEventArgs e)
+    async void Window_KeyDown(object s, System.Windows.Input.KeyEventArgs e)
     {
+        var ctrl = (System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Control) != 0;
         if (e.Key == System.Windows.Input.Key.Delete && Grid.SelectedItems.Count > 0)
         {
-            Remove_Click(s, new RoutedEventArgs());
             e.Handled = true;
+            Remove_Click(s, new RoutedEventArgs());
+        }
+        else if (ctrl && e.Key == System.Windows.Input.Key.V && Clipboard.ContainsText())
+        {
+            var txt = Clipboard.GetText().Trim();
+            if (txt.StartsWith("magnet:", StringComparison.OrdinalIgnoreCase)) { e.Handled = true; await AddMagnet(txt); }
+        }
+        else if (ctrl && e.Key == System.Windows.Input.Key.O)
+        {
+            e.Handled = true;
+            AddFile_Click(s, new RoutedEventArgs());
         }
     }
 
@@ -153,12 +175,49 @@ public partial class MainWindow : Window
         if (Grid.SelectedItem is TorrentRow) OpenFolder_Click(s, new RoutedEventArgs());
     }
 
+    bool FilterRow(object o)
+    {
+        if (o is not TorrentRow r) return false;
+        return filter switch
+        {
+            "Downloading" => r.Status == "Downloading",
+            "Seeding" => r.Status == "Seeding",
+            "Paused" => r.Status == "Paused" || r.Status == "Stopped",
+            _ => true,
+        };
+    }
+
+    void Filter_Checked(object s, RoutedEventArgs e)
+    {
+        if (s is System.Windows.Controls.RadioButton rb && rb.Tag is string t)
+        {
+            filter = t;
+            view?.Refresh();
+            UpdateEmptyHint();
+        }
+    }
+
+    void UpdateEmptyHint()
+    {
+        if (EmptyHint is null) return; // Checked event can fire while the XAML is still loading
+        EmptyHint.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    void Grid_SelectionChanged(object s, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (StartBtn is null || PauseBtn is null || RemoveBtn is null) return;
+        bool any = Grid.SelectedItems.Count > 0;
+        StartBtn.IsEnabled = any; PauseBtn.IsEnabled = any; RemoveBtn.IsEnabled = any;
+    }
+
     void Tick()
     {
         foreach (var r in rows) r.Refresh();
-        StatusText.Text = $"↓ {TorrentRow.Fmt(engine.TotalDownloadRate)}/s   ↑ {TorrentRow.Fmt(engine.TotalUploadRate)}/s   " +
-                          $"{rows.Count} torrents   Save to: {downloadDir}" +
-                          (appSettings.MaxDownKBs > 0 || appSettings.MaxUpKBs > 0 ? $"   Limits: ↓{appSettings.MaxDownKBs} ↑{appSettings.MaxUpKBs} KB/s" : "");
+        if (filter != "All") view?.Refresh();
+        DownText.Text = TorrentRow.Fmt(engine.TotalDownloadRate) + "/s";
+        UpText.Text = TorrentRow.Fmt(engine.TotalUploadRate) + "/s";
+        StatusText.Text = $"{rows.Count} torrent(s)   Save to: {downloadDir}" +
+                          (appSettings.MaxDownKBs > 0 || appSettings.MaxUpKBs > 0 ? $"   Limits: down {appSettings.MaxDownKBs} / up {appSettings.MaxUpKBs} KB/s" : "");
     }
 
     async Task AddTorrentFile(string path)
